@@ -120,8 +120,34 @@ def is_running(task: dict, panes: dict[str, str]) -> bool:
     return task["id"] in panes and task["status"] in T.RUNNING
 
 
+def git_busy(root: str) -> str | None:
+    """The git operation half done in the project's checkout (a rebase,
+    merge, cherry-pick or revert), or None. While one runs the tree holds
+    an OLD state of tasks/: 2026-12-04 a `git pull --rebase` replaying 224
+    commits showed the board a done task as todo, and the auto queue
+    started it again. The watcher and launch() leave the project alone
+    until the operation ends."""
+    gd = os.path.join(root, ".git")
+    if os.path.isfile(gd):                           # a worktree: ".git" names the real dir
+        try:
+            with open(gd) as f:
+                line = f.read().strip()
+        except OSError:
+            return None
+        if line.startswith("gitdir:"):
+            gd = os.path.join(root, line[7:].strip())
+    for marker, what in (("rebase-merge", "rebase"), ("rebase-apply", "rebase"), ("MERGE_HEAD", "merge"),
+                         ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert")):
+        if os.path.exists(os.path.join(gd, marker)):
+            return what
+    return None
+
+
 def launch(proj: dict, task: dict, mode: str) -> tuple[bool, str]:
     name, root = proj["name"], proj["root"]
+    busy = git_busy(root)
+    if busy:
+        return False, f"a git {busy} is in progress in {root} - try again when it is finished"
     win = f"task-{task['id']}"
     if win in windows(name):
         if task["status"] in T.RUNNING:
@@ -425,6 +451,8 @@ def watcher() -> None:
         try:
             for proj in T.projects_with_tasks():
                 name = proj["name"]
+                if git_busy(proj["root"]):
+                    continue                             # tasks/ is mid-rebase: nothing in it is current
                 changed = False
                 s = signature(proj)
                 if sigs.get(name) != s:
